@@ -117,7 +117,7 @@ class EscapeIdentifierTest extends EasyDBTestCase
 
         if ($quote) {
             return match ($driver) {
-                'mssql' => '[' . $str . ']',
+                'mssql', 'sqlsrv', 'dblib', 'sybase' => '[' . $str . ']',
                 'mysql' => '`' . $str . '`',
                 default => '"' . $str . '"',
             };
@@ -206,6 +206,32 @@ class EscapeIdentifierTest extends EasyDBTestCase
                 );
             }
         }
+    }
+
+    public function testSqlServerQualifiedIdentifiers(): void
+    {
+        foreach (['mssql', 'sqlsrv', 'dblib', 'sybase', 'SQLSRV'] as $driver) {
+            $db = new EasyDB(new PDO('sqlite::memory:'), $driver);
+            $db->setAllowSeparators(true);
+            $this->assertSame('[catalog].[order]', $db->escapeIdentifier('catalog.order'), $driver);
+            $this->assertSame('catalog.order', $db->escapeIdentifier('catalog.order', false), $driver);
+        }
+    }
+
+    public function testRejectsInvalidQualifiedIdentifier(): void
+    {
+        $db = new EasyDB(new PDO('sqlite::memory:'));
+        $db->setAllowSeparators(true);
+        $this->expectException(InvalidIdentifier::class);
+        $db->escapeIdentifier('catalog.part-no');
+    }
+
+    public function testSqliteSlashRequiresQuoting(): void
+    {
+        $db = new EasyDB(new PDO('sqlite::memory:'));
+        $this->assertSame('"a/b"', $db->escapeIdentifier('a/b'));
+        $this->expectException(InvalidIdentifier::class);
+        $db->escapeIdentifier('a/b', false);
     }
 
     public function testNulOnlyConditionCannotDeleteEveryRow(): void

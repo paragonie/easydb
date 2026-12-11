@@ -30,12 +30,14 @@ class EscapeLikeTest extends EasyDBTestCase
     #[DataProvider("dataValues")]
     public function testEscapeLike($input, $expected)
     {
-        // This defines sqlite, but mysql and postgres share the same rules
-        $easydb = new EasyDB($this->getMockPDO(), 'sqlite');
-
-        $output = $easydb->escapeLikeValue($input);
-
-        $this->assertSame($expected, $output);
+        foreach (['sqlite', 'mysql', 'pgsql', 'firebird'] as $driver) {
+            $easydb = new EasyDB($this->getMockPDO(), $driver);
+            $this->assertSame(
+                '[' . $expected . ']',
+                $easydb->escapeLikeValue('[' . $input . ']'),
+                $driver
+            );
+        }
     }
 
     public static function dataMSSQLValues(): array
@@ -46,17 +48,35 @@ class EscapeLikeTest extends EasyDBTestCase
             ['[^negated]', '\\[^negated\\]'],
         ]);
     }
+
     /**
      * @dataProvider dataMSSQLValues
      */
     #[DataProvider("dataMSSQLValues")]
     public function testMSSQLEscapeLike($input, $expected)
     {
-        $easydb = new EasyDB($this->getMockPDO(), 'mssql');
+        foreach (['mssql', 'sqlsrv', 'dblib', 'sybase'] as $driver) {
+            $pdo = $this->getMockPDO();
+            $pdo->method('getAttribute')->with(PDO::ATTR_DRIVER_NAME)->willReturn($driver);
+            $easydb = new EasyDB($pdo);
+            $this->assertSame($driver, $easydb->getDriver());
+            $this->assertSame($expected, $easydb->escapeLikeValue($input), $driver);
+        }
+    }
 
-        $output = $easydb->escapeLikeValue($input);
+    public function testSqliteRejectsNulInPattern(): void
+    {
+        $db = new EasyDB(new PDO('sqlite::memory:'));
+        $this->expectException(\InvalidArgumentException::class);
+        $db->escapeLikeValue("part\0number");
+    }
 
-        $this->assertSame($expected, $output);
+    public function testOdbcRequiresDialectForBracketPatterns(): void
+    {
+        $db = new EasyDB($this->getMockPDO(), 'odbc');
+        $this->assertSame('part\\_no', $db->escapeLikeValue('part_no'));
+        $this->expectException(\InvalidArgumentException::class);
+        $db->escapeLikeValue('part[no]');
     }
 
     private function getMockPDO(): PDO

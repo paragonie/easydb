@@ -1,12 +1,9 @@
 <?php
 declare(strict_types=1);
-
 namespace ParagonIE\EasyDB\Tests;
 
-use InvalidArgumentException;
 use ParagonIE\EasyDB\EasyDB;
 use ParagonIE\EasyDB\Exception\InvalidIdentifier;
-use ParagonIE\EasyDB\Exception\InvalidTableName;
 use ParagonIE\EasyDB\Exception\MustBeOneDimensionalArray;
 use ParagonIE\EasyDB\Factory;
 use PDO;
@@ -184,6 +181,14 @@ class InsertTest extends EasyDBWriteTestCase
             '/insert into .test_table. \(.foo., .bar., .baz.\) VALUES \(\?, \?, \?\) ON DUPLICATE KEY UPDATE .bar. = VALUES\(.bar.\), .baz. = VALUES\(.baz.\)/i',
             $query
         );
+    }
+
+    public function testSqlServerBooleanLiterals(): void
+    {
+        $db = new EasyDB(new PDO('sqlite::memory:'), 'sqlsrv');
+        [$sql, $params] = $db->buildInsertQueryBoolSafe('parts', ['active' => true, 'hidden' => false]);
+        $this->assertSame('INSERT INTO [parts] ([active], [hidden]) VALUES (1, 0)', $sql);
+        $this->assertSame([], $params);
     }
 
     public function testRejectsAliasBeforeTrustedColumnAssignment(): void

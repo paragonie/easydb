@@ -1,6 +1,5 @@
 <?php
 declare(strict_types=1);
-
 namespace ParagonIE\EasyDB;
 
 use ParagonIE\EasyDB\Exception\{
@@ -9,7 +8,6 @@ use ParagonIE\EasyDB\Exception\{
 use PDO;
 use PDOException;
 use function
-    explode,
     is_string,
     str_contains;
 
@@ -62,9 +60,6 @@ abstract class Factory
         /** @var array $options */
         $options  = $config[3] ?? [];
 
-        $dbEngine = '';
-        $post_query = null;
-
         if (!is_string($username)) {
             $username = '';
         }
@@ -72,23 +67,9 @@ abstract class Factory
             $password = '';
         }
 
-        // Let's grab the DB engine
-        if (str_contains($dsn, ':')) {
-            $dbEngine = explode(':', $dsn)[0];
-        }
-
-        $post_query = '';
-
-        // If no charset is specified, default to UTF-8
-        switch ($dbEngine) {
-            case 'mysql':
-                if (!str_contains($dsn, ';charset=')) {
-                    $dsn .= ';charset=utf8mb4';
-                }
-                break;
-            case 'pgsql':
-                $post_query = "SET NAMES 'UNICODE'";
-                break;
+        // MySQL negotiates the connection charset from the DSN.
+        if (str_starts_with($dsn, 'mysql:') && !preg_match('/(?:^mysql:|;)charset=/', $dsn)) {
+            $dsn .= ';charset=utf8mb4';
         }
 
         try {
@@ -112,10 +93,10 @@ abstract class Factory
             ))->setRealException($e);
         }
 
-        if (!empty($post_query)) {
-            $pdo->query($post_query);
+        $db = new EasyDB($pdo, '', $options);
+        if ($db->getDriver() === 'pgsql') {
+            $pdo->query("SET NAMES 'UNICODE'");
         }
-
-        return new EasyDB($pdo, $dbEngine, $options);
+        return $db;
     }
 }

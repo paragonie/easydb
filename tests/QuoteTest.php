@@ -1,6 +1,5 @@
 <?php
 declare(strict_types=1);
-
 namespace ParagonIE\EasyDB\Tests;
 
 use ParagonIE\EasyDB\EasyDB;
@@ -16,6 +15,13 @@ use PHPUnit\Framework\Attributes\DataProvider;
 #[CoversClass(Factory::class)]
 class QuoteTest extends EasyDBTestCase
 {
+
+    public function testSqliteRejectsNulInQuotedText(): void
+    {
+        $db = Factory::create('sqlite::memory:');
+        $this->expectException(\InvalidArgumentException::class);
+        $db->quote(string: "part\0number");
+    }
 
     /**
      * @dataProvider goodFactoryCreateArgument2EasyDBQuoteProvider

@@ -124,7 +124,10 @@ class TrivialMutantTest extends TestCase
     public function testEasyDBEscapeValueSetEmpty(): void
     {
         $db = Factory::create('sqlite::memory:');
-        $this->assertSame('(SELECT 1 WHERE FALSE)', $db->escapeValueSet([]));
+        $emptySet = $db->escapeValueSet([]);
+        $this->assertSame(0, (int) $db->single(
+            'SELECT COUNT(*) FROM (SELECT 1 AS "false") AS flags WHERE 1 IN ' . $emptySet
+        ));
     }
 
     public function testEscapeValueSetExceptionsInt(): void

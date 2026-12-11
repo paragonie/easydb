@@ -149,6 +149,22 @@ abstract class DriverTestCase extends TestCase
         $this->assertTrue($id > 0, 'Invalid result from insertReturnId()');
     }
 
+    public function testLiteralLikeSearch(): void
+    {
+        $names = ['part[a]', 'parta', 'part%_\\', 'part12\\'];
+        foreach ($names as $name) {
+            $this->db->insert('users', ['username' => $name]);
+        }
+        foreach ([$names[0], $names[2]] as $name) {
+            $this->assertSame([$name], $this->db->col(
+                'SELECT username FROM users WHERE username LIKE ? ESCAPE ?',
+                0,
+                $this->db->escapeLikeValue($name),
+                '\\'
+            ));
+        }
+    }
+
     public function testUpdate(): void
     {
         $this->db->insert('users', [
