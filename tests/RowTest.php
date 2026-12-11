@@ -44,6 +44,32 @@ class RowTest extends SafeQueryTest
         $this->assertIsObject($results);
     }
 
+    public static function rowFetchModes(): array
+    {
+        return [
+            'associative' => [PDO::FETCH_ASSOC, "SELECT 'bar' AS foo", ['foo' => 'bar']],
+            'object' => [PDO::FETCH_OBJ, "SELECT 'bar' AS foo", (object) ['foo' => 'bar']],
+            'class from first column' => [
+                PDO::FETCH_CLASS | PDO::FETCH_CLASSTYPE,
+                "SELECT 'stdClass' AS class_name",
+                new \stdClass(),
+            ],
+            'column' => [PDO::FETCH_COLUMN, "SELECT 'bar' AS foo", ['bar']],
+        ];
+    }
+
+    /**
+     * @dataProvider rowFetchModes
+     */
+    #[DataProvider("rowFetchModes")]
+    public function testRowDistinguishesMatchFromNoMatch(int $mode, string $sql, array|object $expected): void
+    {
+        $db = Factory::create('sqlite::memory:', null, null, [PDO::ATTR_DEFAULT_FETCH_MODE => $mode]);
+
+        $this->assertEquals($expected, $db->row($sql));
+        $this->assertSame([], $db->row($sql . ' WHERE 1 = 0'));
+    }
+
     /**
      * @dataProvider goodColArgumentsProvider
      * @param callable $cb
@@ -81,8 +107,8 @@ class RowTest extends SafeQueryTest
         $options[PDO::ATTR_DEFAULT_FETCH_MODE] = PDO::FETCH_COLUMN;
         $db = Factory::create($dsn, $username, $password, $options);
 
-        $args = ['1'];
-        $results = $db->row('SELECT ? AS foo', ...$args);
+        $args = ['one', 'two'];
+        $results = $db->row('SELECT ? AS foo UNION ALL SELECT ? AS foo', ...$args);
         $this->assertSame($args, $results);
 
         $args = ['bar'];
