@@ -1,14 +1,15 @@
 <?php
 declare(strict_types=1);
-
 namespace ParagonIE\EasyDB\Tests;
 
 use InvalidArgumentException;
 use ParagonIE\EasyDB\EasyDB;
 use ParagonIE\EasyDB\Exception\MustBeOneDimensionalArray;
+use ParagonIE\EasyDB\Exception\QueryError;
 use ParagonIE\EasyDB\Factory;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PDO;
 
 /**
  * Class EasyDBTestCase
@@ -19,6 +20,21 @@ use PHPUnit\Framework\Attributes\DataProvider;
 #[CoversClass(MustBeOneDimensionalArray::class)]
 class EscapeValueSetTest extends EasyDBTestCase
 {
+    public function testSqliteRejectsNulInStringSet(): void
+    {
+        $db = Factory::create('sqlite::memory:');
+        $this->expectException(InvalidArgumentException::class);
+        $db->escapeValueSet(["part\0number"]);
+    }
+
+    public function testStringSetRejectsFailedQuote(): void
+    {
+        $pdo = $this->createMock(PDO::class);
+        $pdo->method('quote')->willReturn(false);
+        $db = new EasyDB($pdo, 'odbc');
+        $this->expectException(QueryError::class);
+        $db->escapeValueSet(['part']);
+    }
 
     /**
     * Remaps EasyDBWriteTestCase::goodFactoryCreateArgument2EasyDBProvider()
@@ -31,49 +47,49 @@ class EscapeValueSetTest extends EasyDBTestCase
                 [],
                 'int',
                 [
-                    '(SELECT 1 WHERE FALSE)',
+                    '(SELECT 1 WHERE 1 = 0)',
                 ],
             ],
             [
                 [],
                 'float',
                 [
-                    '(SELECT 1 WHERE FALSE)',
+                    '(SELECT 1 WHERE 1 = 0)',
                 ],
             ],
             [
                 [],
                 'decimal',
                 [
-                    '(SELECT 1 WHERE FALSE)',
+                    '(SELECT 1 WHERE 1 = 0)',
                 ],
             ],
             [
                 [],
                 'number',
                 [
-                    '(SELECT 1 WHERE FALSE)',
+                    '(SELECT 1 WHERE 1 = 0)',
                 ],
             ],
             [
                 [],
                 'numeric',
                 [
-                    '(SELECT 1 WHERE FALSE)',
+                    '(SELECT 1 WHERE 1 = 0)',
                 ],
             ],
             [
                 [],
                 'string',
                 [
-                    '(SELECT 1 WHERE FALSE)',
+                    '(SELECT 1 WHERE 1 = 0)',
                 ],
             ],
             [
                 [1, 2, 3, 5],
                 '-this-does-not-exist-',
                 [
-                    '(SELECT 1 WHERE FALSE)',
+                    '(SELECT 1 WHERE 1 = 0)',
                 ]
             ],
             [

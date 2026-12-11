@@ -10,6 +10,13 @@ use PHPUnit\Framework\Attributes\CoversClass;
 #[CoversClass(Factory::class)]
 class SqlSrvTest extends DriverTestCase
 {
+    public function testBooleanConditions(): void
+    {
+        $this->db->insert('users', ['username' => 'active', 'is_admin' => true]);
+        $this->db->update('users', ['is_admin' => false], ['is_admin' => true]);
+        $this->assertSame(1, $this->db->delete('users', ['is_admin' => false]));
+    }
+
     protected function getDsn(): string
     {
         $host = \getenv('MSSQL_HOST') ?: '127.0.0.1';

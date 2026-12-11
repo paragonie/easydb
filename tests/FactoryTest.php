@@ -1,6 +1,5 @@
 <?php
 declare(strict_types=1);
-
 namespace ParagonIE\EasyDB\Tests;
 
 use ParagonIE\EasyDB\EasyDB;
@@ -22,6 +21,19 @@ class FactoryTest extends TestCase
             EasyDB::class,
             Factory::create('sqlite::memory:')
         );
+    }
+
+    public function testUriDsnUsesConnectedDriver(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'easydb-dsn');
+        try {
+            file_put_contents($path, 'sqlite::memory:');
+            $db = Factory::create('uri:' . $path);
+            $this->assertSame('sqlite', $db->getDriver());
+            $this->assertSame('"a/b"', $db->escapeIdentifier('a/b'));
+        } finally {
+            unlink($path);
+        }
     }
 
     public function testFactoryFromArray(): void

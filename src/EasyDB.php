@@ -1,6 +1,5 @@
 <?php
 declare(strict_types=1);
-
 namespace ParagonIE\EasyDB;
 
 use ParagonIE\EasyDB\Exception\{
@@ -37,7 +36,6 @@ use function
     is_object,
     is_scalar,
     is_string,
-    preg_replace,
     sprintf,
     str_contains,
     var_export;
@@ -303,58 +301,27 @@ class EasyDB
                 'Invalid identifier: Must be a non-empty string.'
             );
         }
-        switch ($this->dbEngine) {
-            case 'sqlite':
-                $patternWithSep = '/[^.0-9a-zA-Z_\/]/';
-                $patternWithoutSep = '/[^0-9a-zA-Z_\/]/';
-                break;
-            default:
-                $patternWithSep = '/[^.0-9a-zA-Z_]/';
-                $patternWithoutSep = '/[^0-9a-zA-Z_]/';
+        $str = trim($string, " \t\n\r\v");
+        if (str_contains($str, '.')) {
+            if (!$this->allowSeparators) {
+                throw new InvalidIdentifier('Separators (.) are not permitted.');
+            }
+            $pieces = explode('.', $str);
+            foreach ($pieces as $i => $piece) {
+                /** @psalm-taint-escape sql */
+                $pieces[$i] = $this->escapeIdentifier($piece, $quote);
+            }
+            return implode('.', $pieces);
         }
 
-        // This behavior depends on whether separators are allowed.
-        if ($this->allowSeparators) {
-            $str = preg_replace($patternWithSep, '', $string);
-            // If preg_replace() returns NULL, we need to abort.
-            if (is_null($str)) {
-                throw new InvalidIdentifier(
-                    'Invalid identifier: an unknown error has occurred in this method. Please report it to us.'
-                );
-            }
-            if (str_contains($str, '.')) {
-                $pieces = explode('.', $str);
-                foreach ($pieces as $i => $p) {
-                    /** @psalm-taint-escape sql */
-                    $pieces[$i] = $this->escapeIdentifier($p, $quote);
-                }
-                return implode('.', $pieces);
-            }
-        } else {
-            $str = preg_replace($patternWithoutSep, '', $string);
-            // If preg_replace() returns NULL, we need to abort.
-            if (is_null($str)) {
-                throw new InvalidIdentifier(
-                    'Invalid identifier: an unknown error has occurred in this method. Please report it to us.'
-                );
-            }
-            if ($str !== trim($string)) {
-                if ($str === str_replace('.', '', $string)) {
-                    throw new InvalidIdentifier(
-                        'Separators (.) are not permitted.'
-                    );
-                }
-                throw new InvalidIdentifier(
-                    'Invalid identifier: Invalid characters supplied.'
-                );
-            }
-        }
-        if ($str === '') {
-            throw new InvalidIdentifier('Invalid identifier: Must be a non-empty string.');
+        $dialect = $this->sqlDialect();
+        $pattern = $dialect === 'sqlite' && $quote ? '~^[0-9a-zA-Z_/]+$~D' : '~^[0-9a-zA-Z_]+$~D';
+        if (!preg_match($pattern, $str)) {
+            throw new InvalidIdentifier('Invalid identifier: Invalid characters supplied.');
         }
 
         // MySQL allows weirdly wrong column names:
-        if ($this->dbEngine !== 'mysql') {
+        if ($dialect !== 'mysql') {
             // The first character cannot be [0-9]:
             if (preg_match('/^[0-9]/', $str)) {
                 throw new InvalidIdentifier(
@@ -364,7 +331,7 @@ class EasyDB
         }
 
         if ($quote) {
-            return match ($this->dbEngine) {
+            return match ($dialect) {
                 'mssql' => '[' . $str . ']',
                 'mysql' => '`' . $str . '`',
                 default => '"' . $str . '"',
@@ -388,10 +355,6 @@ class EasyDB
      */
     public function escapeValueSet(array $values, string $type = 'string'): string
     {
-        if (empty($values)) {
-            // Default value: a sub-query that will return an empty set
-            return '(SELECT 1 WHERE FALSE)';
-        }
         // No arrays of arrays, please
         if (!$this->is1DArray($values)) {
             throw new MustBeOneDimensionalArray(
@@ -455,14 +418,14 @@ class EasyDB
                             $this->getValueType($v)
                         );
                     }
-                    $join[] = $this->pdo->quote($v, PDO::PARAM_STR);
+                    $join[] = $this->quote($v, PDO::PARAM_STR);
                     break;
                 default:
                     break 2;
             }
         }
         if (empty($join)) {
-            return '(SELECT 1 WHERE FALSE)';
+            return '(SELECT 1 WHERE 1 = 0)';
         }
         return '(' . implode(', ', $join) . ')';
     }
@@ -473,20 +436,30 @@ class EasyDB
      * Input: ("string_not%escaped")
      * Output: "string\_not\%escaped"
      *
-     * WARNING: This function always escapes wildcards using backslash!
+     * Use LIKE ? ESCAPE ? and bind a single backslash as the escape character.
      *
      * @param  string $value
      * @return string
      */
     public function escapeLikeValue(string $value): string
     {
+        $dialect = $this->sqlDialect();
+        if (str_contains($value, "\0") && in_array($dialect, ['sqlite', 'pgsql', 'mssql'], true)) {
+            throw new InvalidArgumentException('NUL is not supported in LIKE patterns for this driver.');
+        }
+        if ($dialect === 'odbc' && str_contains($value, '[')) {
+            throw new InvalidArgumentException(
+                'Specify the database engine to escape brackets with ODBC.'
+            );
+        }
+
         // Backslash is used to escape wildcards.
         $value = str_replace('\\', '\\\\', $value);
         // Standard wildcards are underscore and percent sign.
         $value = str_replace('%', '\\%', $value);
         $value = str_replace('_', '\\_', $value);
 
-        if ($this->dbEngine === 'mssql') {
+        if ($dialect === 'mssql') {
             // MSSQL also includes character ranges.
             $value = str_replace('[', '\\[', $value);
             $value = str_replace(']', '\\]', $value);
@@ -521,6 +494,18 @@ class EasyDB
     public function first(string $statement, ...$params): array
     {
         return $this->column($statement, $params, 0);
+    }
+
+    /**
+     * @return string
+     */
+    private function sqlDialect(): string
+    {
+        $driver = strtolower($this->dbEngine);
+        return match ($driver) {
+            'sqlsrv', 'dblib', 'sybase' => 'mssql',
+            default => $driver,
+        };
     }
 
     /**
@@ -700,7 +685,7 @@ class EasyDB
         }
         $conditions = implode(' AND ', $post);
         // We want the latest value:
-        $limiter = match ($this->dbEngine) {
+        $limiter = match ($this->sqlDialect()) {
             'mysql' => ' ORDER BY ' .
                 $this->escapeIdentifier($field) .
                 ' DESC LIMIT 0, 1 ',
@@ -802,7 +787,7 @@ class EasyDB
      */
     public function insertReturnId(string $table, array $map, string $sequenceName = ''): string
     {
-        if ($this->dbEngine === 'pgsql' && empty($sequenceName)) {
+        if ($this->sqlDialect() === 'pgsql' && empty($sequenceName)) {
             throw new EasyDBException(
                 'Do not use insertReturnId() with PostgreSQL without a sequence name.'
             );
@@ -886,11 +871,11 @@ class EasyDB
             if (is_null($value)) {
                 $placeholders[] = 'NULL';
             } elseif (is_bool($value)) {
-                if ($this->dbEngine === 'sqlite') {
-                    $placeholders[] = $value ? "'1'" : "'0'";
-                } else {
-                    $placeholders[] = $value ? 'TRUE' : 'FALSE';
-                }
+                $placeholders[] = match ($this->sqlDialect()) {
+                    'sqlite' => $value ? "'1'" : "'0'",
+                    'mssql' => $value ? '1' : '0',
+                    default => $value ? 'TRUE' : 'FALSE',
+                };
             } elseif ($value instanceof EasyPlaceholder) {
                 $placeholders[] = $value->mask();
                 $values = array_merge($values, $value->values());
@@ -1372,18 +1357,11 @@ class EasyDB
      */
     protected function makeBooleanArgument(string $column, bool $value): string
     {
-        if ($value === true) {
-            if ($this->dbEngine === 'sqlite') {
-                return " {$column} = 1 ";
-            } else {
-                return " {$column} = TRUE ";
-            }
-        }
-        if ($this->dbEngine === 'sqlite') {
-            return " {$column} = 0 ";
-        } else {
-            return " {$column} = FALSE ";
-        }
+        $literal = match ($this->sqlDialect()) {
+            'sqlite', 'mssql' => $value ? '1' : '0',
+            default => $value ? 'TRUE' : 'FALSE',
+        };
+        return " {$column} = {$literal} ";
     }
 
     /**
@@ -1529,13 +1507,26 @@ class EasyDB
     /**
      * Quotes a string for use in a query
      *
-     * @param  string ...$args
+     * @param string|int ...$args
      * @return string
      * @psalm-suppress InvalidArgument
      */
     public function quote(...$args): string
     {
-        return $this->pdo->quote(...$args);
+        $string = $args[0] ?? $args['string'] ?? null;
+        if (is_string($string) && str_contains($string, "\0")) {
+            $dialect = $this->sqlDialect();
+            $type = $args[1] ?? $args['type'] ?? PDO::PARAM_STR;
+            if ($dialect === 'sqlite' || ($dialect === 'pgsql' && $type !== PDO::PARAM_LOB)) {
+                throw new InvalidArgumentException('Cannot quote a string containing NUL for this driver.');
+            }
+        }
+
+        $quoted = $this->pdo->quote(...$args);
+        if ($quoted === false) {
+            throw new QueryError('The PDO driver could not quote the string.');
+        }
+        return $quoted;
     }
 
     /**

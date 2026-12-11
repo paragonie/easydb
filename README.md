@@ -265,20 +265,28 @@ $statement = EasyStatement::open()
 
 if (strpos($_POST['search'], '@') !== false) {
     // Perform a username search
-    $statement->orWith('username LIKE ?', '%' . $db->escapeLikeValue($_POST['search']) . '%');
+    $pattern = '%' . $db->escapeLikeValue($_POST['search']) . '%';
+    $statement->orWith('username LIKE ? ESCAPE ?', $pattern, '\\');
 } else {
     // Perform an email search
     $statement->orWith('email = ?', $_POST['search']);
 }
 
 // The statement can compile itself to a string with placeholders:
-echo $statement; /* last_login IS NOT NULL OR username LIKE ? */
+echo $statement; /* last_login IS NOT NULL OR username LIKE ? ESCAPE ? */
 
 // All the values passed to the statement are captured and can be used for querying:
 $user = $db->single("SELECT * FROM users WHERE $statement", $statement->values());
 ```
 
 _**Note**: Passing values with conditions is entirely optional but recommended._
+
+> [!TIP]]
+> Bind a single backslash as the `ESCAPE` character when using `escapeLikeValue()`.
+> Add any intended wildcards to the pattern after escaping the search text.
+> For an ODBC connection, pass the underlying engine name to the `EasyDB`
+> constructor (for example, `new EasyDB($pdo, 'sqlsrv')`). A bare `odbc` driver
+> name cannot tell EasyDB whether `[` starts a character class.
 
 #### Variable number of "IN" arguments
 
