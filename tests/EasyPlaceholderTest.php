@@ -5,9 +5,11 @@ namespace ParagonIE\EasyDB\Tests;
 use ParagonIE\EasyDB\EasyPlaceholder;
 use ParagonIE\EasyDB\Exception\MustBeOneDimensionalArray;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\UsesClass;
 use PHPUnit\Framework\TestCase;
 
 #[CoversClass(EasyPlaceholder::class)]
+#[UsesClass(MustBeOneDimensionalArray::class)]
 final class EasyPlaceholderTest extends TestCase
 {
     public function testListValuesFollowPlaceholderOrder(): void
