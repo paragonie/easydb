@@ -18,6 +18,17 @@ use PHPUnit\Framework\Attributes\DataProvider;
 #[CoversClass(Factory::class)]
 class PrepareTest extends EasyDBWriteTestCase
 {
+    public function testPrepareAcceptsPdoNamedArguments(): void
+    {
+        $db = Factory::create('sqlite::memory:');
+        $statement = $db->prepare(options: [], query: 'SELECT ?');
+        $statement->execute(['bar']);
+        $this->assertSame('bar', $statement->fetchColumn());
+
+        $this->expectException(QueryError::class);
+        $db->prepare(query: '   ');
+    }
+
     /**
      * @dataProvider goodFactoryCreateArgument2EasyDBInsertManyProvider
      * @param callable $cb

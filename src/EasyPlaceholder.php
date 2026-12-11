@@ -3,9 +3,9 @@
 namespace ParagonIE\EasyDB;
 
 use ParagonIE\EasyDB\Exception\MustBeNonEmpty;
+use ParagonIE\EasyDB\Exception\MustBeOneDimensionalArray;
 use ParagonIE\EasyDB\Exception\EasyDBException;
 use function
-    array_merge,
     array_reduce,
     is_array,
     strpos,
@@ -53,7 +53,13 @@ class EasyPlaceholder
                 . "?"
                 . str_repeat(', ?', \count($value) - 1)
                 . substr($mask, $start_pos + 2);
-            return array_merge($values, $value);
+            foreach ($value as $element) {
+                if (is_array($element)) {
+                    throw new MustBeOneDimensionalArray();
+                }
+                $values[] = $element;
+            }
+            return $values;
         }, []);
         $this->mask = $mask;
         $this->values = $values;

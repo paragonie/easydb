@@ -9,11 +9,27 @@ use ParagonIE\EasyDB\Factory;
 use PDOException;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Throwable;
 
 #[CoversClass(EasyDB::class)]
 #[CoversClass(Factory::class)]
 class InsertManyFlatTransactionTest extends EasyDBWriteTestCase
 {
+    /**
+     * @throws Throwable
+     */
+    public function testFailedTransactionStartDoesNotRunCallback(): void
+    {
+        $pdo = $this->createMock(\PDO::class);
+        $pdo->method('inTransaction')->willReturn(false);
+        $pdo->method('beginTransaction')->willReturn(false);
+        $db = new EasyDB($pdo, 'sqlite');
+        $this->expectException(\ParagonIE\EasyDB\Exception\QueryError::class);
+        $db->tryFlatTransaction(function (): void {
+            $this->fail('The callback ran outside a transaction.');
+        });
+    }
+
     /**
      * @dataProvider GoodFactoryCreateArgument2EasyDBProvider
      * @param callable $cb

@@ -44,6 +44,28 @@ class RowTest extends SafeQueryTest
         $this->assertIsObject($results);
     }
 
+    public function testChangingDefaultFetchModeAffectsSubsequentQueries(): void
+    {
+        $db = Factory::create('sqlite::memory:');
+        $sql = "SELECT 'bar' AS foo";
+
+        $this->assertTrue($db->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_OBJ));
+        $this->assertEquals((object) ['foo' => 'bar'], $db->row($sql));
+        $this->assertSame([['bar']], $db->safeQuery($sql, [], PDO::FETCH_NUM));
+
+        $this->assertTrue($db->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, (string) PDO::FETCH_COLUMN));
+        $this->assertSame(['bar', 'bar'], $db->row($sql . ' UNION ALL ' . $sql));
+        $this->assertSame(['bar'], $db->safeQuery($sql));
+    }
+
+    public function testNumericStringFetchModeInFactoryOptions(): void
+    {
+        $db = Factory::create('sqlite::memory:', null, null, [
+            PDO::ATTR_DEFAULT_FETCH_MODE => (string) PDO::FETCH_COLUMN,
+        ]);
+        $this->assertSame(['bar'], $db->row("SELECT 'bar' AS foo"));
+    }
+
     public static function rowFetchModes(): array
     {
         return [

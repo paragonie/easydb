@@ -1,8 +1,8 @@
 <?php
-
 namespace ParagonIE\EasyDB\Tests;
 
 use ParagonIE\EasyDB\EasyStatement;
+use ParagonIE\EasyDB\Exception\EasyDBException;
 use ParagonIE\EasyDB\Exception\MustBeNonEmpty;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase as TestCase;
@@ -121,6 +121,38 @@ class EasyStatementTest extends TestCase
     private function assertValues(EasyStatement $statement, array $values): void
     {
         $this->assertSame($values, $statement->values());
+    }
+
+    public function testMembershipBindsValuesByPosition(): void
+    {
+        $stmt = EasyStatement::open()->in('id IN (?*)', ['first' => 1, 'second' => 2]);
+        $this->assertSame([1, 2], $stmt->values());
+        $this->expectException(EasyDBException::class);
+        $stmt->orIn('id IN (?*) OR id IN (?*)', [3]);
+    }
+
+    public function testNestedBindingsCannotReplaceEarlierParameterValues(): void
+    {
+        $stmt = EasyStatement::open()->with('label = :label', label: 'one');
+        $stmt->andGroup()->with('alias = :label', ...[':label' => 'two']);
+        $this->expectException(EasyDBException::class);
+        $stmt->values();
+    }
+
+    public function testBlankConditionIsRejected(): void
+    {
+        $this->expectException(EasyDBException::class);
+        EasyStatement::open()->orWithString('   ');
+    }
+
+    public function testZeroConditionKeepsItsJoiner(): void
+    {
+        $this->assertSql(
+            EasyStatement::open()
+                ->with('0')
+                ->andWith('id = ?', 1),
+            '0 AND id = ?'
+        );
     }
 
     public function testEmpty(): void

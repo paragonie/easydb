@@ -27,6 +27,20 @@ class EscapeValueSetTest extends EasyDBTestCase
         $db->escapeValueSet(["part\0number"]);
     }
 
+    public function testUnknownSetTypeIsRejected(): void
+    {
+        $db = Factory::create('sqlite::memory:');
+        $this->expectException(InvalidArgumentException::class);
+        $db->escapeValueSet([1], 'integers');
+    }
+
+    public function testNonFiniteNumberIsRejected(): void
+    {
+        $db = Factory::create('sqlite::memory:');
+        $this->expectException(InvalidArgumentException::class);
+        $db->escapeValueSet([INF], 'numeric');
+    }
+
     public function testStringSetRejectsFailedQuote(): void
     {
         $pdo = $this->createMock(PDO::class);
@@ -86,11 +100,9 @@ class EscapeValueSetTest extends EasyDBTestCase
                 ],
             ],
             [
-                [1, 2, 3, 5],
-                '-this-does-not-exist-',
-                [
-                    '(SELECT 1 WHERE 1 = 0)',
-                ]
+                ['9007199254740993', '1.00000000000000001'],
+                'decimal',
+                ['(9007199254740993, 1.00000000000000001)']
             ],
             [
                 [1, 2, 3, 5],

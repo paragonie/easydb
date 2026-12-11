@@ -5,3 +5,9 @@
 /infection.log
 /.editorconfig
 /.phpunit.result.cache
+/*
+!/.gitignore
+!/.github
+!/.gitattributes
+!/.php_cs
+

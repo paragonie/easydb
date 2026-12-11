@@ -33,6 +33,10 @@ class Is1DArrayTest extends EasyDBTestCase
         $this->assertTrue($db->is1DArray([1]));
         $this->assertFalse($db->is1DArray([[1]]));
         $this->assertFalse($db->is1DArray([[1], [2]]));
+
+        $recursive = [];
+        $recursive[] = &$recursive;
+        $this->assertFalse($db->is1DArray($recursive));
     }
 
     /**
