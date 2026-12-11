@@ -957,7 +957,8 @@ class EasyDB
     }
 
     /**
-     * Similar to $this->q() except it only returns a single row
+     * Return the first row in the configured fetch mode, or [] when no rows match.
+     * With PDO::FETCH_COLUMN, return the list of first-column values.
      *
      * @param  string $statement SQL query without user data
      * @param  string|int|float|bool|null  ...$params Parameters
@@ -976,17 +977,14 @@ class EasyDB
             false,
             true
         );
-        if (is_array($result)) {
-            if (array_key_exists(PDO::ATTR_DEFAULT_FETCH_MODE, $this->options)) {
-                if ($this->options[PDO::ATTR_DEFAULT_FETCH_MODE] === PDO::FETCH_COLUMN) {
-                    return $result;
-                }
-            }
-            $first = array_shift($result);
-            if (!is_array($first) && !is_object($first)) {
-                /* Do not TypeError on empty results */
-                return [];
-            }
+        if (!is_array($result) || $result === []) {
+            return [];
+        }
+        if (($this->options[PDO::ATTR_DEFAULT_FETCH_MODE] ?? null) === PDO::FETCH_COLUMN) {
+            return $result;
+        }
+        $first = reset($result);
+        if (is_array($first) || is_object($first)) {
             return $first;
         }
         return [];

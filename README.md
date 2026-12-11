@@ -180,6 +180,13 @@ DELETE FROM comments WHERE userid = 3
 
 ### Fetch a single row from a table
 
+By default, `row()` returns the first matching row as an associative array.
+
+Object fetch modes return the fetched object. If no rows match, both return `[]`.
+Use `$userData === []` to check for a missing row.
+
+With `PDO::FETCH_COLUMN`, `row()` returns the list of first-column values, which is empty when no rows match.
+
 ```php
 $userData = $db->row(
     "SELECT * FROM users WHERE userid = ?",
