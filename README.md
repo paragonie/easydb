@@ -337,8 +337,9 @@ Since Version 2.12.0, EasyDB supports placeholders for calling stored procedures
 when inserting or updating data.
 
 The `EasyPlaceholder` class is constructed in the same fashion as other EasyDB methods: The first
-argument, the "mask", must be a string. The mask may contain `?` placeholders, and any subsequent 
-arguments will fill in for the `?` placeholders when the query is executed.
+argument, the "mask", is application-supplied SQL. Bind user input through its placeholders. The 
+mask may contain `?` placeholders, and any subsequent arguments will fill in for the `?` 
+placeholders when the query is executed.
 
 ```php
 $db->insert('user_auth', [

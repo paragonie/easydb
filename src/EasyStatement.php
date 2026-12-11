@@ -3,13 +3,12 @@
 namespace ParagonIE\EasyDB;
 
 use ParagonIE\EasyDB\Exception\{
+    EasyDBException,
     MustBeEmpty,
-    MustBeNonEmpty
-};
+    MustBeNonEmpty};
 use RuntimeException;
 use TypeError;
 use function
-    array_merge,
     array_reduce,
     count,
     is_object,
@@ -26,7 +25,7 @@ use function
 class EasyStatement
 {
     /**
-     * @var array<int, array{type:string, condition:self|string, values?:array<int, mixed>}> $parts
+     * @var array<int, array{type:string, condition:self|string, values?:array<array-key, mixed>}> $parts
      */
     private array $parts = [];
 
@@ -36,7 +35,14 @@ class EasyStatement
 
     public function count(): int
     {
-        return count($this->parts);
+        $count = 0;
+        foreach ($this->parts as $part) {
+            $condition = $part['condition'];
+            if (!($condition instanceof self) || $condition->count() > 0) {
+                ++$count;
+            }
+        }
+        return $count;
     }
 
     /**
@@ -90,6 +96,10 @@ class EasyStatement
             if (!empty($values)) {
                 throw new MustBeEmpty("EasyStatement provided; must be only argument.");
             }
+            if ($condition->count() === 0) {
+                $this->addGroup('AND');
+                return $this;
+            }
             $values = $condition->values();
             $condition = '(' . $condition . ')';
         }
@@ -108,13 +118,7 @@ class EasyStatement
      */
     public function andWithString(string $condition, ...$values): self
     {
-        $this->parts[] = [
-            'type' => 'AND',
-            'condition' => $condition,
-            'values' => $values,
-        ];
-
-        return $this;
+        return $this->addCondition('AND', $condition, $values);
     }
 
     /**
@@ -131,6 +135,10 @@ class EasyStatement
         if ($condition instanceof EasyStatement) {
             if (!empty($values)) {
                 throw new MustBeEmpty("EasyStatement provided; must be only argument.");
+            }
+            if ($condition->count() === 0) {
+                $this->addGroup('OR');
+                return $this;
             }
             $values = $condition->values();
             $condition = '(' . $condition . ')';
@@ -150,8 +158,16 @@ class EasyStatement
      */
     public function orWithString(string $condition, ...$values): self
     {
+        return $this->addCondition('OR', $condition, $values);
+    }
+
+    private function addCondition(string $type, string $condition, array $values): self
+    {
+        if (trim($condition) === '') {
+            throw new EasyDBException('Expected a non-empty SQL condition.');
+        }
         $this->parts[] = [
-            'type' => 'OR',
+            'type' => $type,
             'condition' => $condition,
             'values' => $values,
         ];
@@ -198,18 +214,12 @@ class EasyStatement
                 throw new MustBeNonEmpty();
             }
 
-            // Add a closed failure:
-            $this->parts[] = [
-                'type' => 'AND',
-                'condition' => '1 = 0',
-                'values' => []
-            ];
-            return $this;
+            return $this->addCondition('AND', '1 = 0', []);
         }
         try {
             return $this->andWith(
                 $this->unpackCondition($condition, count($values)),
-                ...$values
+                ...array_values($values)
             );
         } catch (MustBeEmpty $ex) {
             throw new RuntimeException("Invalid state reached", 0, $ex);
@@ -243,7 +253,7 @@ class EasyStatement
         try {
             return $this->orWith(
                 $this->unpackCondition($condition, count($values)),
-                ...$values
+                ...array_values($values)
             );
         } catch (MustBeEmpty $ex) {
             throw new RuntimeException("Invalid state reached", 0, $ex);
@@ -269,15 +279,7 @@ class EasyStatement
      */
     public function andGroup(): self
     {
-        $group = new self($this);
-        $group->setEmptyInStatementsAllowed($this->allowEmptyInStatements);
-
-        $this->parts[] = [
-            'type' => 'AND',
-            'condition' => $group,
-        ];
-
-        return $group;
+        return $this->addGroup('AND');
     }
 
     /**
@@ -289,14 +291,14 @@ class EasyStatement
      */
     public function orGroup(): self
     {
+        return $this->addGroup('OR');
+    }
+
+    private function addGroup(string $type): self
+    {
         $group = new self($this);
         $group->setEmptyInStatementsAllowed($this->allowEmptyInStatements);
-
-        $this->parts[] = [
-            'type' => 'OR',
-            'condition' => $group,
-        ];
-
+        $this->parts[] = ['type' => $type, 'condition' => $group];
         return $group;
     }
 
@@ -335,12 +337,12 @@ class EasyStatement
     public function sql(): string
     {
         if (empty($this->parts)) {
-            return '1 = 1';
+            return $this->parent === null ? '1 = 1' : '1 = 0';
         }
         return array_reduce(
             $this->parts,
             /**
-             * @psalm-param array{type:string, condition:self|string, values?:array<int, mixed>} $part
+             * @psalm-param array{type:string, condition:self|string, values?:array<array-key, mixed>} $part
              */
             function (string $sql, array $part): string {
                 /** @var string|self $condition */
@@ -361,7 +363,7 @@ class EasyStatement
                 $statement = (string) $statement;
                 $part['type'] = (string) $part['type'];
 
-                if ($sql) {
+                if ($sql !== '') {
                     $statement = match ($part['type']) {
                         'AND', 'OR' => $part['type'] . ' ' . $statement,
                         default => throw new RuntimeException(
@@ -384,27 +386,25 @@ class EasyStatement
      */
     public function values(): array
     {
-        return (array) array_reduce(
-            $this->parts,
-            /**
-             * @psalm-param array{type:string, condition:self|string, values?:array<int, mixed>} $part
-             */
-            function (array $values, array $part): array {
-                if ($this->isGroup($part['condition'])) {
-                    /** @var EasyStatement $condition */
-                    $condition = $part['condition'];
-                    return array_merge(
-                        $values,
-                        $condition->values()
-                    );
-                } elseif (!isset($part['values'])) {
-                    return $values;
+        $values = [];
+        $named = [];
+        foreach ($this->parts as $part) {
+            $condition = $part['condition'];
+            $bindings = $condition instanceof self ? $condition->values() : ($part['values'] ?? []);
+            foreach ($bindings as $key => $value) {
+                if (is_int($key)) {
+                    $values[] = $value;
+                    continue;
                 }
-
-                return array_merge($values, $part['values']);
-            },
-            []
-        );
+                $name = ltrim($key, ':');
+                if (array_key_exists($name, $named) && $named[$name] !== $value) {
+                    throw new EasyDBException('Conflicting values for named parameter ' . $name);
+                }
+                $named[$name] = $value;
+                $values[$key] = $value;
+            }
+        }
+        return $values;
     }
 
     /**
@@ -458,7 +458,11 @@ class EasyStatement
      */
     private function unpackCondition(string $condition, int $count): string
     {
-        // Replace a grouped placeholder with an matching count of placeholders.
+        if (substr_count($condition, '?*') !== 1) {
+            throw new EasyDBException(
+                'A membership condition must contain one ?* placeholder.'
+            );
+        }
         $params = '?' . str_repeat(', ?', $count - 1);
         return str_replace('?*', $params, $condition);
     }

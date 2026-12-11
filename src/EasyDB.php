@@ -17,7 +17,6 @@ use Throwable;
 use TypeError;
 use function
     array_fill,
-    array_filter,
     array_keys,
     array_map,
     array_merge,
@@ -78,6 +77,10 @@ class EasyDB
             $dbEngine = (string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
         }
         $this->dbEngine = $dbEngine;
+        $fetchMode = $options[PDO::ATTR_DEFAULT_FETCH_MODE] ?? null;
+        if (is_string($fetchMode) && is_numeric($fetchMode)) {
+            $options[PDO::ATTR_DEFAULT_FETCH_MODE] = (int) $fetchMode;
+        }
         $this->options = $options;
     }
 
@@ -333,11 +336,27 @@ class EasyDB
         if ($quote) {
             return match ($dialect) {
                 'mssql' => '[' . $str . ']',
-                'mysql' => '`' . $str . '`',
+                'mysql', 'sqlite' => '`' . $str . '`',
                 default => '"' . $str . '"',
             };
         }
         return $str;
+    }
+
+    /**
+     * @param array<array-key, string> $columns
+     * @return list<string>
+     */
+    private function escapeColumnList(array $columns): array
+    {
+        $quoted = array_values(array_map([$this, 'escapeIdentifier'], $columns));
+        $keys = in_array($this->sqlDialect(), ['sqlite', 'mysql'], true)
+            ? array_map('strtolower', $quoted)
+            : $quoted;
+        if (count($keys) !== count(array_unique($keys, SORT_STRING))) {
+            throw new InvalidIdentifier('Invalid identifier: Duplicate column in a write.');
+        }
+        return $quoted;
     }
 
     /**
@@ -355,6 +374,9 @@ class EasyDB
      */
     public function escapeValueSet(array $values, string $type = 'string'): string
     {
+        if (!in_array($type, ['int', 'float', 'decimal', 'number', 'numeric', 'string'], true)) {
+            throw new InvalidArgumentException('Unknown value-set type: ' . $type);
+        }
         // No arrays of arrays, please
         if (!$this->is1DArray($values)) {
             throw new MustBeOneDimensionalArray(
@@ -388,7 +410,7 @@ class EasyDB
                 case 'decimal':
                 case 'number':
                 case 'numeric':
-                    if (!is_numeric($v)) {
+                    if (!is_numeric($v) || (is_float($v) && !is_finite($v))) {
                         throw new InvalidArgumentException(
                             'Expected a number at index ' .
                             (string) $k .
@@ -400,7 +422,7 @@ class EasyDB
                             $this->getValueType($v)
                         );
                     }
-                    $join[] = (float) $v + 0.0;
+                    $join[] = is_float($v) ? json_encode($v, JSON_THROW_ON_ERROR) : trim((string) $v);
                     break;
                 case 'string':
                     if (is_numeric($v)) {
@@ -420,8 +442,6 @@ class EasyDB
                     }
                     $join[] = $this->quote($v, PDO::PARAM_STR);
                     break;
-                default:
-                    break 2;
             }
         }
         if (empty($join)) {
@@ -660,9 +680,142 @@ class EasyDB
         if (empty($map)) {
             throw new InvalidArgumentException('An empty array is not allowed for insertGet()');
         }
-        if ($this->insert($table, $map) < 1) {
-            throw new QueryError('Insert failed');
+        if (!$this->is1DArray($map)) {
+            throw new MustBeOneDimensionalArray('Only one-dimensional arrays are allowed.');
         }
+        $column = $this->escapeIdentifier($field);
+        $quotedTable = $this->escapeIdentifier($table);
+        return $this->tryFlatTransaction(function () use ($table, $map, $column, $quotedTable) {
+            $keys = $this->insertGetKeyColumns($table, $quotedTable);
+            if ($keys) {
+                [$conditions, $identity] = $this->insertReturningKey($table, $map, $keys);
+            } else {
+                [$conditions, $identity] = $this->insertGetLookup($map);
+                if ($this->insert($table, $map) !== 1) {
+                    throw new QueryError('Expected one inserted row.');
+                }
+            }
+            // AFTER INSERT triggers have finished. Read the stored field using the captured identity.
+            /** @psalm-taint-escape sql */
+            $query = 'SELECT ' . $column . ' FROM ' . $quotedTable . ' WHERE ' . $conditions;
+            $stmt = $this->prepare($query);
+            $stmt->execute($identity);
+            $row = $stmt->fetch(PDO::FETCH_NUM);
+            if ($row === false || $stmt->fetch(PDO::FETCH_NUM) !== false) {
+                throw new QueryError('The inserted values do not identify a unique row.');
+            }
+            /** @var scalar|null */
+            return $row[0];
+        });
+    }
+
+    /**
+     * @psalm-param array<string, scalar|EasyPlaceholder|null> $map
+     * @param non-empty-list<string> $keys
+     * @return array{string, array}
+     */
+    private function insertReturningKey(string $table, array $map, array $keys): array
+    {
+        [$sql, $params] = $this->buildInsertQueryBoolSafe($table, $map);
+        $sqlite = $this->sqlDialect() === 'sqlite';
+        $returning = [];
+        foreach ($keys as $key) {
+            // SQLite can store text, blobs and numbers in the same key column.
+            $returning[] = $sqlite
+                ? "typeof($key), CASE typeof($key) WHEN 'real' THEN printf('%!.26g', $key) ELSE $key END"
+                : "CAST($key AS text)";
+        }
+        $stmt = $this->prepare($sql . ' RETURNING ' . implode(', ', $returning));
+        $stmt->execute($params);
+        $returned = $stmt->fetch(PDO::FETCH_NUM);
+        $stmt->closeCursor();
+        if ($returned === false) {
+            throw new QueryError('Insert returned no row.');
+        }
+        if (!$sqlite) {
+            return [implode(' = ? AND ', $keys) . ' = ?', $returned];
+        }
+        $predicates = [];
+        $values = [];
+        foreach ($keys as $i => $key) {
+            $cast = match ($returned[2 * $i]) {
+                'integer' => 'INTEGER',
+                'real' => 'REAL',
+                'text' => 'TEXT',
+                'blob' => 'BLOB',
+                default => throw new QueryError('The inserted row has no stable key.')
+            };
+            // Match the exact text spelling. Unary + removes the cast expression's
+            // affinity so SQLite keeps integer 17 distinct from text '17'.
+            $predicates[] = $key . ' COLLATE BINARY = +CAST(? AS ' . $cast . ')';
+            $values[] = $returned[2 * $i + 1];
+        }
+        return [implode(' AND ', $predicates), $values];
+    }
+
+    /**
+     * @return list<string> quoted identifiers for RETURNING and the subsequent lookup
+     */
+    private function insertGetKeyColumns(string $table, string $quotedTable): array
+    {
+        $dialect = $this->sqlDialect();
+        if ($dialect === 'pgsql') {
+            /** @var list<string> */
+            return $this->col(
+                'SELECT pg_catalog.quote_ident(a.attname) FROM pg_catalog.pg_constraint c
+                 JOIN pg_catalog.pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+                 WHERE c.contype = \'p\' AND c.conrelid = CAST(? AS pg_catalog.regclass) ORDER BY a.attnum',
+                0,
+                $quotedTable
+            );
+        }
+        if ($dialect !== 'sqlite' || version_compare(
+            (string) $this->pdo->getAttribute(PDO::ATTR_SERVER_VERSION), '3.35.0', '<'
+        )) {
+            return [];
+        }
+        $parts = array_map('trim', explode('.', $table));
+        $name = array_pop($parts);
+        $stmt = $this->prepare('SELECT name, pk, "notnull" FROM pragma_table_xinfo(?, ?) ORDER BY pk');
+        $stmt->execute([$name, $parts[0] ?? null]);
+        $rowids = ['_rowid_', 'rowid', 'oid'];
+        $keys = [];
+        $nullable = false;
+        /** @var list<array{string, int|string, int|string}> $columns */
+        $columns = $stmt->fetchAll(PDO::FETCH_NUM);
+        foreach ($columns as [$columnName, $pk, $notNull]) {
+            $rowids = array_diff($rowids, [strtolower($columnName)]);
+            if ((int) $pk > 0) {
+                $keys[] = '`' . str_replace('`', '``', $columnName) . '`';
+                $nullable = $nullable || (int) $notNull === 0;
+            }
+        }
+        // WITHOUT ROWID tables always have a non-null primary key. On ordinary
+        // tables an unshadowed rowid also identifies rows with nullable keys.
+        if ((!$keys || $nullable) && $rowids) {
+            $rowid = reset($rowids);
+            if (!$keys) {
+                // Views also report no primary key, but have no implicit rowid.
+                try {
+                    $this->prepare('SELECT ' . $rowid . ' FROM ' . $quotedTable . ' LIMIT 0');
+                } catch (PDOException $e) {
+                    if (!str_contains($e->getMessage(), 'no such column: ' . $rowid)) {
+                        throw $e;
+                    }
+                    return [];
+                }
+            }
+            return [$rowid];
+        }
+        return $keys;
+    }
+
+    /**
+     * @psalm-param array<string, scalar|EasyPlaceholder|null> $map
+     * @return array{string, list<scalar>}
+     */
+    private function insertGetLookup(array $map): array
+    {
         $post = [];
         $params = [];
         /**
@@ -670,9 +823,12 @@ class EasyDB
          * @var string|bool|null|int|float $v
          */
         foreach ($map as $i => $v) {
-            // Escape the identifier to prevent stupidity
+            // Quote the column in the lookup condition.
             /** @psalm-taint-escape sql */
             $i = $this->escapeIdentifier($i);
+            if ($v instanceof EasyPlaceholder) {
+                throw new InvalidArgumentException('Cannot look up an inserted expression on this driver.');
+            }
             if ($v === null) {
                 $post []= " {$i} IS NULL ";
             } elseif (is_bool($v)) {
@@ -683,26 +839,7 @@ class EasyDB
                 $params[] = $v;
             }
         }
-        $conditions = implode(' AND ', $post);
-        // We want the latest value:
-        $limiter = match ($this->sqlDialect()) {
-            'mysql' => ' ORDER BY ' .
-                $this->escapeIdentifier($field) .
-                ' DESC LIMIT 0, 1 ',
-            'pgsql' => ' ORDER BY ' .
-                $this->escapeIdentifier($field) .
-                ' DESC OFFSET 0 LIMIT 1 ',
-            default => '',
-        };
-        /** @psalm-taint-escape sql */
-        $query = 'SELECT ' .
-                $this->escapeIdentifier($field) .
-            ' FROM ' .
-                $this->escapeIdentifier($table) .
-            ' WHERE ' .
-                $conditions .
-                $limiter;
-        return $this->single($query, $params);
+        return [implode(' AND ', $post), $params];
     }
 
     /**
@@ -821,7 +958,7 @@ class EasyDB
             }
         }
 
-        $columns = array_map([$this, 'escapeIdentifier'], $columns);
+        $columns = $this->escapeColumnList($columns);
         $placeholders = array_fill(0, count($columns), '?');
 
         return sprintf(
@@ -857,17 +994,10 @@ class EasyDB
         array $map,
         array|bool|null $duplicates_mode = null
     ): array {
-        /** @var array<int, string> $columns */
-        $columns = [];
         /** @var array<int, string> $placeholders */
         $placeholders = [];
         $values = [];
-        /**
-         * @var string $key
-         * @var scalar|EasyPlaceholder|null $value
-         */
-        foreach ($map as $key => $value) {
-            $columns[] = $key;
+        foreach ($map as $value) {
             if (is_null($value)) {
                 $placeholders[] = 'NULL';
             } elseif (is_bool($value)) {
@@ -884,12 +1014,7 @@ class EasyDB
                 $values[] = $value;
             }
         }
-        $columns = array_map([$this, 'escapeIdentifier'], $columns);
-        if (count($columns) !== count(array_unique($columns, SORT_STRING))) {
-            throw new InvalidIdentifier(
-                'Invalid identifier: Duplicate canonical INSERT columns.'
-            );
-        }
+        $columns = $this->escapeColumnList(array_keys($map));
 
         /**
         * @var array<int, string>
@@ -897,9 +1022,7 @@ class EasyDB
         $duplicates_updates = [];
 
         if (is_array($duplicates_mode)) {
-            foreach ($duplicates_mode as $column_name) {
-                $escaped_column_name = $this->escapeIdentifier($column_name);
-
+            foreach ($this->escapeColumnList($duplicates_mode) as $escaped_column_name) {
                 $duplicates_updates[] =
                     $escaped_column_name .
                     ' = VALUES(' .
@@ -1148,32 +1271,7 @@ class EasyDB
                 'Only one-dimensional arrays are allowed.'
             );
         }
-        /** @psalm-taint-escape sql */
-        $queryString = 'UPDATE ' . $this->escapeIdentifier($table) . ' SET ';
-        $params = [];
-
-        // The first set (pre WHERE)
-        $pre = [];
-        /**
-         * @var string $i
-         * @var string|int|bool|float|EasyPlaceholder|null $v
-         */
-        foreach ($changes as $i => $v) {
-            /** @psalm-taint-escape sql */
-            $i = $this->escapeIdentifier($i);
-            if ($v === null) {
-                $pre []= " {$i} = NULL";
-            } elseif (is_bool($v)) {
-                $pre []= $this->makeBooleanArgument($i, $v);
-            } elseif ($v instanceof EasyPlaceholder) {
-                $pre []= " {$i} = ".$v->mask();
-                $params = array_merge($params, $v->values());
-            } else {
-                $pre []= " {$i} = ?";
-                $params[] = $v;
-            }
-        }
-        $queryString .= implode(', ', $pre);
+        [$queryString, $params] = $this->buildUpdateQuery($table, $changes);
         $queryString .= " WHERE ";
 
         // The last set (post WHERE)
@@ -1221,19 +1319,36 @@ class EasyDB
         if (empty($changes) || $conditions->count() < 1) {
             return 0;
         }
+        if (!$this->is1DArray($changes)) {
+            throw new MustBeOneDimensionalArray();
+        }
+        [$queryString, $params] = $this->buildUpdateQuery($table, $changes);
+        $queryString .= " WHERE {$conditions}";
+        $params = array_merge($params, $conditions->values());
+
+        return (int) $this->safeQuery(
+            $queryString,
+            $params,
+            PDO::FETCH_BOTH,
+            true
+        );
+    }
+
+    /**
+     * @return array{string, array}
+     */
+    private function buildUpdateQuery(string $table, array $changes): array
+    {
         /** @psalm-taint-escape sql */
         $queryString = 'UPDATE ' . $this->escapeIdentifier($table) . ' SET ';
         $params = [];
 
-        // The first set (pre WHERE)
         $pre = [];
-        /**
-         * @var string $i
-         * @var string|int|bool|float|EasyPlaceholder|null $v
-         */
-        foreach ($changes as $i => $v) {
+        $columns = $this->escapeColumnList(array_keys($changes));
+        /** @var string|int|bool|float|EasyPlaceholder|null $v */
+        foreach (array_values($changes) as $index => $v) {
             /** @psalm-taint-escape sql */
-            $i = $this->escapeIdentifier($i);
+            $i = $columns[$index];
             if ($v === null) {
                 $pre []= " {$i} = NULL";
             } elseif (is_bool($v)) {
@@ -1246,17 +1361,7 @@ class EasyDB
                 $params[] = $v;
             }
         }
-
-        $queryString .= implode(', ', $pre);
-        $queryString .= " WHERE {$conditions}";
-        $params = array_merge($params, $conditions->values());
-
-        return (int) $this->safeQuery(
-            $queryString,
-            $params,
-            PDO::FETCH_BOTH,
-            true
-        );
+        return [$queryString . implode(', ', $pre), $params];
     }
 
     /**
@@ -1277,10 +1382,12 @@ class EasyDB
      */
     public function is1DArray(array $params): bool
     {
-        return (
-            count($params) === count($params, COUNT_RECURSIVE) &&
-            count(array_filter($params, 'is_array')) < 1
-        );
+        foreach ($params as $value) {
+            if (is_array($value)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -1304,9 +1411,8 @@ class EasyDB
     {
         $autoStartTransaction = $this->inTransaction() === false;
 
-        // If we're starting a transaction, we don't need to catch here
-        if ($autoStartTransaction) {
-            $this->beginTransaction();
+        if ($autoStartTransaction && !$this->beginTransaction()) {
+            throw new QueryError('Could not start transaction.');
         }
         try {
             /**
@@ -1316,14 +1422,14 @@ class EasyDB
              */
             $out = $callback($this);
             // If we started the transaction, we should commit here
-            if ($autoStartTransaction) {
-                $this->commit();
+            if ($autoStartTransaction && !$this->commit()) {
+                throw new QueryError('Could not commit transaction.');
             }
 
             return $out;
         } catch (Throwable $e) {
             // If we started the transaction, we should cleanup here
-            if ($autoStartTransaction) {
+            if ($autoStartTransaction && $this->inTransaction()) {
                 $this->rollBack();
             }
 
@@ -1480,8 +1586,8 @@ class EasyDB
      */
     public function prepare(mixed ...$args): PDOStatement
     {
-        $trimmed = trim($args[0]);
-        if (empty($trimmed)) {
+        $query = $args[0] ?? $args['query'] ?? null;
+        if (is_string($query) && trim($query) === '') {
             throw new QueryError(
                 "Empty query passed to prepare()"
             );
@@ -1563,6 +1669,10 @@ class EasyDB
                 );
             }
         }
-        return $this->pdo->setAttribute($attr, $value);
+        $success = $this->pdo->setAttribute($attr, $value);
+        if ($success && $attr === PDO::ATTR_DEFAULT_FETCH_MODE) {
+            $this->options[$attr] = (int) $value;
+        }
+        return $success;
     }
 }

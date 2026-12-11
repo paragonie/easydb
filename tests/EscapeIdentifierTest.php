@@ -118,7 +118,7 @@ class EscapeIdentifierTest extends EasyDBTestCase
         if ($quote) {
             return match ($driver) {
                 'mssql', 'sqlsrv', 'dblib', 'sybase' => '[' . $str . ']',
-                'mysql' => '`' . $str . '`',
+                'mysql', 'sqlite' => '`' . $str . '`',
                 default => '"' . $str . '"',
             };
         }
@@ -229,9 +229,31 @@ class EscapeIdentifierTest extends EasyDBTestCase
     public function testSqliteSlashRequiresQuoting(): void
     {
         $db = new EasyDB(new PDO('sqlite::memory:'));
-        $this->assertSame('"a/b"', $db->escapeIdentifier('a/b'));
+        $this->assertSame('`a/b`', $db->escapeIdentifier('a/b'));
         $this->expectException(InvalidIdentifier::class);
         $db->escapeIdentifier('a/b', false);
+    }
+
+    public function testUnknownSqliteColumnRaisesAnError(): void
+    {
+        $db = Factory::create('sqlite::memory:');
+        $db->run('CREATE TABLE entries (id INTEGER PRIMARY KEY)');
+        $this->expectException(\PDOException::class);
+        $db->col('SELECT ' . $db->escapeIdentifier('label') . ' FROM entries');
+    }
+
+    public function testDuplicateBulkColumnsAreRejected(): void
+    {
+        $db = Factory::create('sqlite::memory:');
+        $this->expectException(InvalidIdentifier::class);
+        $db->insertMany('entries', [['label' => 'one', 'LABEL' => 'two']]);
+    }
+
+    public function testDuplicateUpdateColumnsAreRejected(): void
+    {
+        $db = Factory::create('sqlite::memory:');
+        $this->expectException(InvalidIdentifier::class);
+        $db->update('entries', ['label' => 'one', 'label ' => 'two'], ['id' => 1]);
     }
 
     public function testNulOnlyConditionCannotDeleteEveryRow(): void

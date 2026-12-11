@@ -30,7 +30,7 @@ class FactoryTest extends TestCase
             file_put_contents($path, 'sqlite::memory:');
             $db = Factory::create('uri:' . $path);
             $this->assertSame('sqlite', $db->getDriver());
-            $this->assertSame('"a/b"', $db->escapeIdentifier('a/b'));
+            $this->assertSame('`a/b`', $db->escapeIdentifier('a/b'));
         } finally {
             unlink($path);
         }

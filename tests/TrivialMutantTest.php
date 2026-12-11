@@ -12,6 +12,7 @@ use ParagonIE\EasyDB\Exception\MustBeOneDimensionalArray;
 use ParagonIE\EasyDB\Factory;
 use PDO;
 use PDOException;
+use PHPUnit\Framework\Attributes\AfterClass;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -28,6 +29,17 @@ use TypeError;
 #[CoversClass(EasyDB::class)]
 class TrivialMutantTest extends TestCase
 {
+    #[AfterClass]
+    public static function afterClass(): void
+    {
+        if (file_exists(__DIR__ . '/mutate-kill.sql')) {
+            unlink(__DIR__ . '/mutate-kill.sql');
+        }
+        if (file_exists(__DIR__ . '/mutate-kill2.sql')) {
+            unlink(__DIR__ . '/mutate-kill2.sql');
+        }
+    }
+
     public function testExceptionConstructor(): void
     {
         $ex = new EasyDBException();
